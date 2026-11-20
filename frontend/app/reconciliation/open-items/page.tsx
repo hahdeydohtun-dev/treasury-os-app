@@ -3,11 +3,16 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import {
-  api, ApiError, AssignableUser, OpenItemCategory, OpenItemDetailOut, OpenItemEventOut, OpenItemStatus,
+  api, AssignableUser, OpenItemCategory, OpenItemDetailOut, OpenItemEventOut, OpenItemStatus,
   ReconciliationOpenItemOut,
 } from "@/lib/api-client";
 import { useAuthToken } from "@/lib/use-auth-token";
 import ReconciliationTabs from "@/components/ReconciliationTabs";
+import ConfirmDialog from "@/components/ConfirmDialog";
+import ScopeSelector from "@/components/ScopeSelector";
+import { describeFailure } from "@/lib/errors";
+import { EMPTY_SCOPE, Scope } from "@/lib/scope";
+import { useScopeOptions } from "@/lib/use-scope-options";
 
 // Each exception type has its own label and colour so the queue never blurs "ambiguous" with "unmatched" or a
 // variance. A successfully matched transaction is never an open item, so it never appears here.
@@ -68,6 +73,27 @@ export default function OpenItemsPage() {
   const [reference, setReference] = useState("");
   const [assignee, setAssignee] = useState("");
   const [dueDate, setDueDate] = useState("");
+  const options = useScopeOptions(token);
+  const [scope, setScope] = useState<Scope>(EMPTY_SCOPE);
+  const [runFilter, setRunFilter] = useState("");
+  const [assignedTo, setAssignedTo] = useState("");
+  const [filterUsers, setFilterUsers] = useState<AssignableUser[]>([]);
+  const [minAge, setMinAge] = useState("");
+  const [maxAge, setMaxAge] = useState("");
+  const [pending, setPending] = useState<{ action: "resolve" | "close" | "reject" | "reopen"; body: Record<string, unknown>; title: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  // Cross-links from runs, assignments and the overview open this queue already filtered (?run=, ?account=, ?unassigned=1).
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    if (q.get("run")) setRunFilter(q.get("run") as string);
+    if (q.get("account")) setScope((sc) => ({ ...sc, accountId: q.get("account") as string }));
+    if (q.get("unassigned")) setUnassigned(true);
+  }, []);
+  useEffect(() => {
+    if (!token || !scope.entityId) { setFilterUsers([]); setAssignedTo(""); return; }
+    api.listAssignableUsers(token, scope.entityId).then(setFilterUsers).catch(() => setFilterUsers([]));
+  }, [token, scope.entityId]);
 
   const loadList = useCallback(() => {
     if (!token) return;
@@ -76,10 +102,17 @@ export default function OpenItemsPage() {
     if (category) params.category = category;
     if (minAmount) params.min_amount = minAmount;
     if (unassigned) params.unassigned = "true";
+    if (scope.entityId) params.legal_entity_id = scope.entityId;
+    if (scope.accountId) params.bank_account_id = scope.accountId;
+    if (scope.currency) params.currency_code = scope.currency;
+    if (runFilter) params.run_id = runFilter;
+    if (assignedTo && !unassigned) params.assigned_to_user_id = assignedTo;
+    if (minAge) params.min_age_days = minAge;
+    if (maxAge) params.max_age_days = maxAge;
     api.listReconciliationOpenItems(token, params)
       .then(setItems)
-      .catch((err) => setError(err instanceof ApiError ? err.message : "Unable to reach the API"));
-  }, [token, viewIndex, category, sort, minAmount, unassigned]);
+      .catch((err) => setError(describeFailure(err, { action: "view open items" }).message));
+  }, [token, viewIndex, category, sort, minAmount, unassigned, scope.entityId, scope.accountId, scope.currency, runFilter, assignedTo, minAge, maxAge]);
 
   useEffect(loadList, [loadList]);
 
@@ -91,7 +124,7 @@ export default function OpenItemsPage() {
         setHistory(h);
         api.listAssignableUsers(token, d.legal_entity_id).then(setUsers).catch(() => setUsers([]));
       })
-      .catch((err) => setActionError(err instanceof ApiError ? err.message : "Unable to load the item"));
+      .catch((err) => setActionError(describeFailure(err, { action: "view this item" }).message));
   }, [token]);
 
   function select(id: string) {
@@ -102,22 +135,30 @@ export default function OpenItemsPage() {
     loadDetail(id);
   }
 
+  // Every action calls the backend, which enforces permissions, entity scope and the workflow rules, and records the audit history. The
+  // item is always reloaded afterwards, so what is shown is the backend's real status rather than what the user expected.
   async function act(
     action: "assign" | "start-investigation" | "comments" | "evidence" | "resolve" | "close" | "reject" | "reopen",
     body: Record<string, unknown> = {},
   ) {
-    if (!token || !selectedId) return;
+    if (!token || !selectedId || busy) return;
+    setBusy(true);
     setActionError(null);
     try {
       await api.actOnReconciliationOpenItem(token, selectedId, action, body);
       setText("");
       setReference("");
+    } catch (err) {
+      setActionError(describeFailure(err, { action: `${action.replace("-", " ")} this item` }).message);
+    } finally {
+      setPending(null);
+      setBusy(false);
       loadDetail(selectedId);
       loadList();
-    } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : "Action failed");
     }
   }
+
+  const ask = (action: "resolve" | "close" | "reject" | "reopen", body: Record<string, unknown>, title: string) => setPending({ action, body, title });
 
   const nameOf = (id: string | null) => (id ? users.find((u) => u.id === id)?.full_name ?? `${id.slice(0, 8)}…` : "—");
   const status = detail?.status;
@@ -133,6 +174,26 @@ export default function OpenItemsPage() {
       </p>
 
       <ReconciliationTabs active="exceptions" />
+      <ConfirmDialog open={pending !== null} busy={busy} title={pending?.title ?? ""} confirmLabel={pending ? pending.action[0].toUpperCase() + pending.action.slice(1) : "Confirm"}
+                     tone={pending?.action === "reject" ? "danger" : "default"} onCancel={() => setPending(null)} onConfirm={() => pending && act(pending.action, pending.body)}
+                     summary={detail ? [{ label: "Category", value: detail.category }, { label: "Amount", value: `${Number(detail.amount).toLocaleString()} ${detail.currency_code}` },
+                                        { label: "Current status", value: detail.status }, ...(text.trim() ? [{ label: "Reason / note", value: text.trim() }] : [])] : []}>
+        <p>This is recorded in the item&apos;s history and audit trail. The backend checks that you may do this and that the item is in a state that allows it.</p>
+      </ConfirmDialog>
+      <div className="card">
+        <ScopeSelector options={options} scope={scope} onChange={setScope} />
+        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginTop: 8, alignItems: "end" }}>
+          <label>Assigned to<br />
+            <select value={assignedTo} disabled={!scope.entityId || unassigned} onChange={(e) => setAssignedTo(e.target.value)}>
+              <option value="">{scope.entityId ? "Anyone" : "Choose an entity first"}</option>{filterUsers.map((u) => <option key={u.id} value={u.id}>{u.full_name}</option>)}
+            </select>
+          </label>
+          <label>Age from (days)<br /><input type="number" min={0} value={minAge} onChange={(e) => setMinAge(e.target.value)} style={{ width: 90 }} /></label>
+          <label>Age to (days)<br /><input type="number" min={0} value={maxAge} onChange={(e) => setMaxAge(e.target.value)} style={{ width: 90 }} /></label>
+          {runFilter && <span className="badge">Run {runFilter.slice(0, 8)}… <button className="btn-secondary" onClick={() => setRunFilter("")}>Clear</button></span>}
+        </div>
+        <p style={{ color: "var(--color-text-muted)", fontSize: 12 }}>Filtering by transaction date range is not offered by the system; use age and amount.</p>
+      </div>
       <div className="card" style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "end" }}>
         <label>View<br />
           <select value={viewIndex} onChange={(e) => setViewIndex(Number(e.target.value))}>
@@ -243,11 +304,11 @@ export default function OpenItemsPage() {
               placeholder="Note / reason (resolution, rejection and reopening need a meaningful reason)" />
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
               <button className="btn-secondary" disabled={!text.trim()} onClick={() => act("comments", { note: text })}>Add comment</button>
-              {status === "UNDER_REVIEW" && <button className="btn-primary" onClick={() => act("resolve", { reason: text })}>Resolve</button>}
-              {status === "RESOLVED" && <button className="btn-primary" onClick={() => act("close", { note: text || null })}>Close</button>}
-              {actionable && <button className="btn-secondary" onClick={() => act("reject", { reason: text })}>Reject</button>}
+              {status === "UNDER_REVIEW" && <button className="btn-primary" onClick={() => ask("resolve", { reason: text }, "Resolve this exception?")}>Resolve…</button>}
+              {status === "RESOLVED" && <button className="btn-primary" onClick={() => ask("close", { note: text || null }, "Close this exception?")}>Close…</button>}
+              {actionable && <button className="btn-secondary" onClick={() => ask("reject", { reason: text }, "Reject this exception?")}>Reject…</button>}
               {(status === "RESOLVED" || status === "CLOSED" || status === "REJECTED") &&
-                <button className="btn-secondary" onClick={() => act("reopen", { reason: text })}>Reopen</button>}
+                <button className="btn-secondary" onClick={() => ask("reopen", { reason: text }, "Reopen this exception?")}>Reopen…</button>}
             </div>
             <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
               <input value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Evidence reference (e.g. journal or ticket no.)" style={{ flex: 1 }} />

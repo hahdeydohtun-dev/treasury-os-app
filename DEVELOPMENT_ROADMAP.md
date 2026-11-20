@@ -448,9 +448,17 @@ upload, bulk assignment, exports, revoking a decision, choosing one candidate ou
 - Detail: `docs/STAGE_5G_ADAPTIVE_MATCHING.md`. Deferred: learning from and scoring grouped (Stage 5D) proposals including batch patterns,
   bank-wide learning, and candidate re-selection.
 
-### Stage 5H onward (not started)
+### Stage 5H — Full Reconciliation Frontend (delivered)
 
-- Full reconciliation frontend; final reconciliation hardening; adaptive learning for grouped proposals
+- One cohesive workspace: overview, statement imports, runs (create separate from execute), match review for all six proposal types, open items,
+  assignments, reports and adaptive administration, with confirmations on consequential actions and plain-language error and conflict handling.
+- No backend behaviour changed; every figure comes from the report endpoints; every action calls the backend and re-reads its state.
+- Detail, the permission model and the known gaps: `docs/STAGE_5H_RECONCILIATION_FRONTEND.md`. Found and documented (not fixed, Stage 5A is frozen):
+  an upload that overlaps five or more earlier imports fails with HTTP 500 because the overlap warning exceeds its 500-character column.
+
+### After Stage 5H (not started)
+
+- Final reconciliation hardening, including the Stage 5A overlap-message fix; adaptive learning for grouped proposals
 
 ## Stage 6 — Intercompany Reconciliation
 

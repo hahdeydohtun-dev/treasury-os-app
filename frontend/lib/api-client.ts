@@ -53,6 +53,9 @@ export interface CurrentUser {
   mfa_enabled: boolean;
 }
 
+export interface LegalEntityOut { id: string; group_id: string; name: string; code: string; functional_currency_code: string; is_active: boolean }
+export interface BankOut { id: string; name: string; swift_code: string | null; country: string | null; is_active: boolean }
+
 export interface BankAccountOut {
   id: string;
   legal_entity_id: string;
@@ -136,7 +139,9 @@ export const api = {
   listGroups: (token: string) =>
     request<{ id: string; name: string; code: string }[]>("/groups", {}, token),
 
-  // --- Banking ---
+  // --- Banking (lookups used by the reconciliation scope selectors; the backend limits every list to what the user may see) ---
+  listLegalEntities: (token: string) => request<LegalEntityOut[]>("/legal-entities", {}, token),
+  listBanks: (token: string) => request<BankOut[]>("/banks", {}, token),
   listBankAccounts: (token: string) =>
     request<BankAccountOut[]>("/bank-accounts", {}, token),
 
@@ -152,8 +157,11 @@ export const api = {
   // --- Excel Data Hub ---
   listTemplates: (token: string) =>
     request<ExcelTemplateOut[]>("/excel/templates", {}, token),
-  listImportHistory: (token: string) =>
-    request<ImportBatchOut[]>("/excel/imports", {}, token),
+  listImportHistory: (token: string, params?: { legal_entity_id?: string; template_code?: string; limit?: number }) => {
+    const query = new URLSearchParams();
+    Object.entries(params ?? {}).forEach(([k, v]) => v !== undefined && v !== "" && query.set(k, String(v)));
+    return request<ImportBatchOut[]>(`/excel/imports${query.toString() ? `?${query}` : ""}`, {}, token);
+  },
   getFreshness: (token: string) =>
     request<FreshnessEntry[]>("/excel/freshness", {}, token),
   getValidation: (token: string, batchId: string) =>
@@ -162,11 +170,13 @@ export const api = {
     token: string,
     file: File,
     templateCode: string,
-    templateVersion: number
+    templateVersion: number,
+    legalEntityId?: string
   ): Promise<ImportBatchDetailOut> => {
     const form = new FormData();
     form.append("template_code", templateCode);
     form.append("template_version", String(templateVersion));
+    if (legalEntityId) form.append("legal_entity_id", legalEntityId);   // the backend checks the caller's access to this entity
     form.append("file", file);
     const response = await fetch(`${API_BASE_URL}/excel/uploads`, {
       method: "POST",
@@ -285,10 +295,14 @@ export const api = {
       `/reconciliation/open-items/${id}/${action}`, { method: "POST", body: JSON.stringify(body) }, token),
   getMatchReviewSummary: (token: string) =>
     request<MatchReviewSummary>(`/reconciliation/match-proposals/summary`, {}, token),
-  listMatchProposals: (token: string, statuses: string[], orderBy?: "recommendation") => {
+  listMatchProposals: (
+    token: string, statuses: string[], orderBy?: "recommendation",
+    filters?: { run_id?: string; kind?: string; relationship_type?: string; legal_entity_id?: string },
+  ) => {
     const query = new URLSearchParams();
     statuses.forEach((st) => query.append("status", st));
     if (orderBy) query.set("order_by", orderBy);
+    Object.entries(filters ?? {}).forEach(([k, v]) => v && query.set(k, v));
     return request<MatchProposalRow[]>(`/reconciliation/match-proposals?${query.toString()}`, {}, token);
   },
   getMatchProposal: (token: string, kind: string, id: string) =>
@@ -922,6 +936,7 @@ export interface AdaptiveHealth {
   evidence: {
     decisions_scanned: number; scan_truncated: boolean; eligible: number; eligible_accepted: number; eligible_rejected: number;
     excluded_by_reason: Record<string, number>; latest_eligible_decision_at: string | null;
+    repeated_decisions_superseded: number; pairs_with_conflicting_dispositions: number;
   };
   patterns_by_family: Record<string, { patterns: number; supported: number }>;
   scored_suggestions: { total: number; with_adaptive_contribution: number; fell_back_to_deterministic: number; last_annotated_at: string | null };

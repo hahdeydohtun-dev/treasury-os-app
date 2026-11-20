@@ -22,7 +22,7 @@ Multi-entity, multi-currency Treasury Management System.
 | Stage 5E verification — fail-closed test-database guard, eligibility tests, migration pre-flight tests | Complete |
 | Stage 5F — Reconciliation Reports (run, matching, exception, ageing, assignment, account and entity/group reports; Excel and PDF exports) | Complete |
 | Stage 5G — Adaptive Matching (v1: one-to-one suggestions, account-level learning, off by default, human approval required) | Complete |
-| Stage 5H — Full Reconciliation Frontend | **Not Started** |
+| Stage 5H — Full Reconciliation Frontend (workspace over the frozen 5A–5G backend; no backend behaviour changed) | Complete |
 | Stage 5I — Final Hardening | **Not Started** |
 
 See `DEVELOPMENT_ROADMAP.md` for the full build history and what's planned
@@ -125,7 +125,7 @@ cross-group regression tests throughout the test suite.
 | Architecture, data model (foundation, Stage 1-2) | `ARCHITECTURE.md`, `DOMAIN_MODEL.md`, `TREASURY_DATA_MODEL.md`, `EXCEL_DATA_HUB.md` |
 | Forecast | `FORECAST_ENGINE.md`, `FORECAST_METHODOLOGY.md`, `FORECAST_DATA_SOURCES.md` |
 | Funding & facilities, investments (Stage 3-4) | `docs/STAGE_3_FUNDING_CREDIT_FACILITIES.md`, `docs/STAGE_4_INVESTMENTS.md` |
-| Bank reconciliation (Stage 5A-5G) | `docs/STAGE_5A_*` to `docs/STAGE_5G_*`; schema overview in `docs/RECONCILIATION_SCHEMA.md` |
+| Bank reconciliation (Stage 5A-5H) | `docs/STAGE_5A_*` to `docs/STAGE_5H_*`; schema overview in `docs/RECONCILIATION_SCHEMA.md` |
 | Running the tests safely | `docs/TEST_DATABASE_SAFETY.md` |
 | Build order and what is deferred | `DEVELOPMENT_ROADMAP.md` |
 
@@ -202,7 +202,7 @@ export TREASURY_TEST_CONFIRM_DESTRUCTIVE=treasury_os_test
 python -m pytest -q          # `python -m` is required; bare `pytest` cannot import the app
 ```
 
-716 tests are collected as of Stage 5G (run `python -m pytest --collect-only -q` for the current count; this figure is a
+740 backend tests are collected as of Stage 5H (the frontend has 27 vitest tests: `npm test` in `frontend/`) (run `python -m pytest --collect-only -q` for the current count; this figure is a
 point-in-time snapshot). They cover the foundation, Excel Data Hub, forecast engine, RBAC/entity-isolation hardening,
 facilities, funding actions and investments, the bank-reconciliation stages 5A-5G (ingestion, data model, deterministic and
 advanced/FX matching, open items, explicit match decisions, duplicate-acceptance protection, reports and exports), the
@@ -299,11 +299,11 @@ tagged `source_type="DEMO_DATA"` — never presented as real financial data.
 
 ## What's NOT implemented yet
 
-Out of scope so far (see `DEVELOPMENT_ROADMAP.md` for the planned build order): adaptive learning for grouped (Stage 5D) proposals, bank-wide learning and candidate re-selection (deferred from Stage 5G v1), Stage 5H the full reconciliation frontend, Stage 5I final reconciliation
+Out of scope so far (see `DEVELOPMENT_ROADMAP.md` for the planned build order): adaptive learning for grouped (Stage 5D) proposals, bank-wide learning and candidate re-selection (deferred from Stage 5G v1), Stage 5I final reconciliation
 hardening, intercompany reconciliation, working capital, KPIs/reports beyond what each stage's own doc lists,
 tasks/workflow, and the AI Treasury Copilot.
 
-Bank reconciliation Stages 5A-5G are complete: statement ingestion, the data model, deterministic one-to-one
+Bank reconciliation Stages 5A-5H are complete: statement ingestion, the data model, deterministic one-to-one
 matching, advanced grouped and FX matching, and the human workflow on top of them - an open-item work queue
 (`/reconciliation/open-items`), a match-review queue where proposals are explicitly accepted or rejected
 (`/reconciliation/match-review`), and database-enforced protection against accepting a transaction twice. Still
@@ -313,6 +313,9 @@ reconciliation reports and Excel/PDF exports at `/reconciliation/reports` (see `
 no charts, scheduled reports or currency consolidation.
 
 Stage 5G adds optional adaptive matching (`/reconciliation/adaptive`; one-to-one suggestions and account-level learning only, off by default).
+Stage 5H adds the full reconciliation workspace (overview, statement imports, runs, match review, open items, assignments, reports and adaptive
+administration) as a frontend over the existing backend; see `docs/STAGE_5H_RECONCILIATION_FRONTEND.md` for the routes, the permission model
+and the one known Stage 5A defect it uncovered.
 Each completed stage's own
 `docs/STAGE_N_*.md`
 lists that stage's specific known limitations in detail (e.g. investment

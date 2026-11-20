@@ -97,7 +97,7 @@ export default function AdaptiveMatchingPage() {
         Adaptive matching learns recurring patterns from the matches your team has explicitly <strong>accepted or rejected</strong> on a bank
         account, and uses them to help you prioritise review. It is <strong>off by default</strong>, it only produces recommendations, and a
         person must still accept or reject every match. It cannot change a suggestion&apos;s confidence, tier or whether it can be decided.{" "}
-        <Link href="/reconciliation" style={{ color: "var(--color-accent)" }}>Back to runs</Link>
+        <Link href="/reconciliation/runs" style={{ color: "var(--color-accent)" }}>Runs</Link>
       </p>
       <ReconciliationTabs active="adaptive" />
       {settings && <p className="card" style={{ color: "var(--color-text-muted)" }}>{settings.scope_note}</p>}
@@ -165,9 +165,13 @@ export default function AdaptiveMatchingPage() {
         <div className="card">
           <h2>Learning health</h2>
           <p>
-            <strong>{health.evidence.eligible}</strong> eligible decisions ({health.evidence.eligible_accepted} accepted, {health.evidence.eligible_rejected} rejected) out of{" "}
-            {health.evidence.decisions_scanned} on this account{health.evidence.latest_eligible_decision_at ? `, latest ${new Date(health.evidence.latest_eligible_decision_at).toLocaleDateString()}` : ""}.
+            <strong>{health.evidence.eligible}</strong> learning observations, one per distinct transaction pair ({health.evidence.eligible_accepted} accepted, {health.evidence.eligible_rejected} rejected), from{" "}
+            {health.evidence.decisions_scanned} decisions scanned on this account{health.evidence.latest_eligible_decision_at ? `, latest ${new Date(health.evidence.latest_eligible_decision_at).toLocaleDateString()}` : ""}.
             {health.evidence.scan_truncated && " Only the most recent decisions were scanned."}
+          </p>
+          <p style={{ color: "var(--color-text-muted)", fontSize: 13 }}>
+            Superseded decisions (earlier decisions about a pair that was decided again later, counted once): {health.evidence.repeated_decisions_superseded}.
+            Pairs whose decisions disagreed (the latest decides): {health.evidence.pairs_with_conflicting_dispositions}.
           </p>
           {Object.keys(health.evidence.excluded_by_reason).length > 0 && (
             <>

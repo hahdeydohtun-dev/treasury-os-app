@@ -6,6 +6,7 @@ import {
   api, ApiError, ReportCatalogEntry, ReportDrill, ReportKpi, ReportResult, ReportTable,
 } from "@/lib/api-client";
 import { useAuthToken } from "@/lib/use-auth-token";
+import ReconciliationTabs from "@/components/ReconciliationTabs";
 
 // Which filters make sense for each report. Anything else is not sent, so a filter can never silently change a report
 // that does not use it. The server derives the visible entities from the signed-in user's permissions; the entity and
@@ -198,9 +199,10 @@ export default function ReconciliationReportsPage() {
       <p style={{ color: "var(--color-text-muted)" }}>
         Read-only reporting over the reconciliation data. A transaction, a match proposal, an accepted match and an exception are counted
         separately; a pending proposal is never counted as a completed reconciliation, and amounts are never added across currencies.{" "}
-        <Link href="/reconciliation" style={{ color: "var(--color-accent)" }}>Back to runs</Link>
+        
       </p>
 
+      <ReconciliationTabs active="reports" />
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", margin: "12px 0" }}>
         {catalog.map((c) => (
           <button key={c.key} title={c.description} className={c.key === report ? "btn-primary" : "btn-secondary"}

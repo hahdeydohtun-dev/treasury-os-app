@@ -2,9 +2,12 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import { AdaptiveExplanation as Explanation, api, ApiError, MatchProposalDetail, MatchProposalRow } from "@/lib/api-client";
+import { AdaptiveExplanation as Explanation, api, MatchProposalDetail, MatchProposalRow } from "@/lib/api-client";
+import { describeFailure } from "@/lib/errors";
 import { useAuthToken } from "@/lib/use-auth-token";
+import { useScopeOptions } from "@/lib/use-scope-options";
 import AdaptiveExplanation from "@/components/AdaptiveExplanation";
+import ConfirmDialog from "@/components/ConfirmDialog";
 import ReconciliationTabs from "@/components/ReconciliationTabs";
 
 // PENDING = proposed by the engine, awaiting a decision (NOT reconciled). ACCEPTED = explicitly accepted.
@@ -28,8 +31,21 @@ function StatusBadge({ status }: { status: string }) {
 
 const money = (amount: string, currency: string) => `${Number(amount).toLocaleString()} ${currency}`;
 
+// The six proposal types the backend produces. One-to-one suggestions come from Stage 5C; the rest are Stage 5D groups.
+const TYPES: { value: string; label: string }[] = [
+  { value: "", label: "All types" }, { value: "SUGGESTION", label: "One-to-one" }, { value: "ONE_TO_MANY", label: "One-to-many" },
+  { value: "MANY_TO_ONE", label: "Many-to-one" }, { value: "BATCH", label: "Batch payment" }, { value: "INTERNAL_TRANSFER", label: "Internal transfer" },
+  { value: "FX_MATCH", label: "FX-aware match" },
+];
+
 export default function MatchReviewPage() {
   const token = useAuthToken();
+  const options = useScopeOptions(token);
+  const [entityFilter, setEntityFilter] = useState("");
+  const [typeFilter, setTypeFilter] = useState("");
+  const [runFilter, setRunFilter] = useState("");
+  const [confirm, setConfirm] = useState<"accept" | "reject" | null>(null);
+  const [busy, setBusy] = useState(false);
   const [rows, setRows] = useState<MatchProposalRow[]>([]);
   const [viewIndex, setViewIndex] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -42,13 +58,20 @@ export default function MatchReviewPage() {
   const [ranking, setRanking] = useState<"default" | "recommendation">("default");
   const [explanation, setExplanation] = useState<Explanation | null>(null);
 
+  // Cross-links from a run (?run=<id>) open this queue already filtered to that run.
+  useEffect(() => { const run = new URLSearchParams(window.location.search).get("run"); if (run) setRunFilter(run); }, []);
+
   const load = useCallback(() => {
     if (!token) return;
     setError(null);
-    api.listMatchProposals(token, VIEWS[viewIndex].statuses, ranking === "recommendation" ? "recommendation" : undefined)
+    const isGroup = typeFilter !== "" && typeFilter !== "SUGGESTION";
+    api.listMatchProposals(token, VIEWS[viewIndex].statuses, ranking === "recommendation" ? "recommendation" : undefined, {
+      run_id: runFilter, legal_entity_id: entityFilter, kind: typeFilter === "SUGGESTION" ? "SUGGESTION" : isGroup ? "GROUP" : "",
+      relationship_type: isGroup ? typeFilter : "",
+    })
       .then(setRows)
-      .catch((err) => setError(err instanceof ApiError ? err.message : "Unable to reach the API"));
-  }, [token, viewIndex, ranking]);
+      .catch((err) => setError(describeFailure(err, { action: "view match proposals" }).message));
+  }, [token, viewIndex, ranking, entityFilter, typeFilter, runFilter]);
   useEffect(load, [load]);
 
   // Stage 5G: the adaptive explanation (if one was recorded) for the selected one-to-one suggestion. Read-only.
@@ -61,7 +84,7 @@ export default function MatchReviewPage() {
   const loadDetail = useCallback((kind: string, id: string) => {
     if (!token) return;
     api.getMatchProposal(token, kind, id).then(setDetail)
-      .catch((err) => setActionError(err instanceof ApiError ? err.message : "Unable to load the proposal"));
+      .catch((err) => setActionError(describeFailure(err, { action: "view this proposal" }).message));
   }, [token]);
 
   function select(row: MatchProposalRow) {
@@ -72,21 +95,34 @@ export default function MatchReviewPage() {
     loadDetail(row.kind, row.id);
   }
 
+  // Accept / reject always goes through the backend, which re-checks eligibility and accepted-claim uniqueness. A 409 means the data changed
+  // elsewhere (for example a transaction was accepted in another match): the message says so and the affected proposal is reloaded.
   async function decide(action: "accept" | "reject") {
-    if (!token || !selected) return;
+    if (!token || !selected || busy) return;
+    setBusy(true);
     setActionError(null);
     try {
       const result = await api.decideMatchProposal(token, selected.kind, selected.id, action, reason);
-      setNotice(action === "accept"
-        ? "Accepted. This match is now reconciled; no ledger or bank record was changed."
-        : "Rejected. The transactions it covered are back in the Exceptions queue for investigation.");
-      if (result.already_decided) setNotice("That decision had already been recorded; nothing changed.");
+      setNotice(result.already_decided
+        ? "That decision had already been recorded; nothing changed."
+        : action === "accept"
+          ? "Accepted. This match is now reconciled; no ledger or bank record was changed."
+          : "Rejected. The transactions it covered are back in the Exceptions queue for investigation.");
       setReason("");
-      loadDetail(selected.kind, selected.id);
+    } catch (err) {
+      const failure = describeFailure(err, {
+        action: action === "accept" ? "accept this match" : "reject this proposal",
+        conflict: action === "accept"
+          ? "This match could not be accepted: one of its transactions may already have been accepted in another match, or the proposal changed. The latest state has been reloaded."
+          : "This proposal changed while you were deciding. The latest state has been reloaded.",
+      });
+      setActionError(failure.message);
+    } finally {
+      setConfirm(null);
+      setBusy(false);
+      loadDetail(selected.kind, selected.id);          // always show the backend's real state afterwards, success or not
       load();
       setRefreshKey((k) => k + 1);
-    } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : "Action failed");
     }
   }
 
@@ -99,11 +135,33 @@ export default function MatchReviewPage() {
         Matches proposed by the reconciliation engine. A proposal is <strong>not</strong> a reconciliation until you accept it,
         however high its confidence. Accepting or rejecting records a decision only; it never posts or changes a ledger or bank
         record. Ambiguous and weak-evidence matches are exceptions and live in the other tab.{" "}
-        <Link href="/reconciliation" style={{ color: "var(--color-accent)" }}>Back to runs</Link>
+        <Link href="/reconciliation/runs" style={{ color: "var(--color-accent)" }}>Runs</Link>
       </p>
       <ReconciliationTabs active="review" refreshKey={refreshKey} />
+      <ConfirmDialog
+        open={confirm !== null} busy={busy} tone={confirm === "reject" ? "danger" : "default"} onCancel={() => setConfirm(null)} onConfirm={() => confirm && decide(confirm)}
+        title={confirm === "accept" ? "Accept this match?" : "Reject this proposal?"} confirmLabel={confirm === "accept" ? "Accept match" : "Reject proposal"}
+        summary={detail ? [
+          { label: "Proposal", value: detail.label.replace(/_/g, " ").toLowerCase() }, { label: "Status", value: detail.status },
+          { label: "Bank transactions", value: detail.bank_transactions.length }, { label: "Ledger transactions", value: detail.ledger_transactions.length },
+          ...(reason.trim() ? [{ label: "Reason", value: reason.trim() }] : [])] : []}>
+        <p>{confirm === "accept"
+          ? "Accepting records your decision and claims these transactions for this match. It never posts or changes a ledger or bank record. The backend re-checks that every transaction is still eligible."
+          : "Rejecting returns the transactions to the unmatched pool and raises exceptions for investigation. It cannot be undone."}</p>
+      </ConfirmDialog>
 
-      <div className="card" style={{ display: "flex", gap: 12, alignItems: "end" }}>
+      <div className="card" style={{ display: "flex", gap: 12, alignItems: "end", flexWrap: "wrap" }}>
+        <label>Entity<br />
+          <select value={entityFilter} onChange={(e) => setEntityFilter(e.target.value)}>
+            <option value="">All authorized</option>{options.entities.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
+          </select>
+        </label>
+        <label>Proposal type<br />
+          <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
+            {TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+          </select>
+        </label>
+        {runFilter && <span className="badge">Run {runFilter.slice(0, 8)}… <button className="btn-secondary" onClick={() => setRunFilter("")}>Clear</button></span>}
         <label>Show<br />
           <select value={viewIndex} onChange={(e) => setViewIndex(Number(e.target.value))}>
             {VIEWS.map((v, i) => <option key={v.label} value={i}>{v.label}</option>)}
@@ -196,8 +254,8 @@ export default function MatchReviewPage() {
                 <textarea rows={3} style={{ width: "100%" }} value={reason} onChange={(e) => setReason(e.target.value)}
                   placeholder="Reason (optional to accept; at least 10 characters to reject)" />
                 <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-                  <button className="btn-primary" disabled={!!detail.acceptance_conflict} onClick={() => decide("accept")}>Accept match</button>
-                  <button className="btn-secondary" disabled={reason.trim().length < 10} onClick={() => decide("reject")}>Reject proposal</button>
+                  <button className="btn-primary" disabled={!!detail.acceptance_conflict || busy} onClick={() => setConfirm("accept")}>Accept match…</button>
+                  <button className="btn-secondary" disabled={reason.trim().length < 10 || busy} onClick={() => setConfirm("reject")}>Reject proposal…</button>
                 </div>
               </>
             )}
